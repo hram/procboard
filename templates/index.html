@@ -1,0 +1,549 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bot Manager</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg:    #f9f9f8;
+      --card:  #ffffff;
+      --border: rgba(0,0,0,.1);
+      --border2: rgba(0,0,0,.06);
+      --text:  #1a1a18;
+      --sub:   #6b6b67;
+      --hint:  #9e9e99;
+      --row-alt: #fafaf9;
+      --green: #22c55e;
+      --green-bg: #dcfce7;
+      --green-text: #166534;
+      --red-hover-bg: #fef2f2;
+      --red-hover: #dc2626;
+      --blue: #2563eb;
+      --mono: 'JetBrains Mono', 'Fira Mono', 'Cascadia Code', ui-monospace, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #1a1a18;
+        --card: #242422;
+        --border: rgba(255,255,255,.1);
+        --border2: rgba(255,255,255,.06);
+        --text: #e8e8e3;
+        --sub: #9e9e99;
+        --hint: #6b6b67;
+        --row-alt: #1f1f1d;
+        --green-bg: #14532d;
+        --green-text: #86efac;
+        --red-hover-bg: #450a0a;
+        --red-hover: #f87171;
+        --blue: #60a5fa;
+      }
+    }
+    body { font-family: -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); min-height: 100vh; }
+    .page { max-width: 900px; margin: 0 auto; padding: 2rem 1.5rem 3rem; }
+
+    /* Header */
+    .header { display: flex; align-items: baseline; justify-content: space-between; margin-bottom: 1.5rem; flex-wrap: wrap; gap: 8px; }
+    .header h1 { font-size: 20px; font-weight: 600; }
+    .header-right { display: flex; align-items: center; gap: 12px; font-size: 12px; color: var(--hint); }
+    .refresh-indicator { display: flex; align-items: center; gap: 5px; }
+    .spin { display: inline-block; width: 10px; height: 10px; border: 1.5px solid var(--border); border-top-color: var(--sub); border-radius: 50%; animation: spin 1s linear infinite; }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* Stats */
+    .stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-bottom: 1.25rem; }
+    .stat { background: var(--card); border: 0.5px solid var(--border2); border-radius: 10px; padding: 12px 14px; }
+    .stat-label { font-size: 11px; color: var(--hint); margin-bottom: 3px; }
+    .stat-val   { font-size: 22px; font-weight: 500; font-variant-numeric: tabular-nums; }
+    .stat-sub   { font-size: 11px; color: var(--hint); margin-top: 1px; }
+
+    /* Toolbar */
+    .toolbar { display: flex; align-items: center; gap: 10px; margin-bottom: 0.75rem; }
+    .toolbar input { font-size: 13px; padding: 6px 11px; border-radius: 8px; border: 0.5px solid var(--border); background: var(--card); color: var(--text); width: 200px; outline: none; }
+    .toolbar input:focus { border-color: var(--blue); }
+    .toolbar-right { margin-left: auto; font-size: 11px; color: var(--hint); }
+
+    /* Table card */
+    .table-card { background: var(--card); border: 0.5px solid var(--border2); border-radius: 12px; overflow: hidden; }
+    .table-head { display: grid; grid-template-columns: 180px 110px 110px 1fr auto; gap: 8px; padding: 9px 18px; background: var(--row-alt); border-bottom: 0.5px solid var(--border2); }
+    .table-head span { font-size: 11px; font-weight: 500; text-transform: uppercase; letter-spacing: .06em; color: var(--hint); }
+    .bot-block { border-bottom: 0.5px solid var(--border2); }
+    .bot-block:last-child { border-bottom: none; }
+    .bot-row { display: grid; grid-template-columns: 180px 110px 110px 1fr auto; align-items: center; gap: 8px; padding: 13px 18px; }
+
+    /* Name + dot */
+    .bot-name { font-size: 14px; font-weight: 500; display: flex; align-items: center; gap: 8px; }
+    .dot { width: 7px; height: 7px; border-radius: 50%; flex-shrink: 0; }
+    .dot.running { background: var(--green); box-shadow: 0 0 0 2.5px rgba(34,197,94,.2); }
+    .dot.stopped { background: var(--hint); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+    .dot.running { animation: pulse 2s ease-in-out infinite; }
+
+    /* Status badge */
+    .badge { display: inline-flex; align-items: center; font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: 4px; }
+    .badge.running { background: var(--green-bg); color: var(--green-text); }
+    .badge.stopped { background: var(--row-alt); color: var(--hint); border: 0.5px solid var(--border2); }
+
+    /* Uptime */
+    .uptime { font-size: 12px; color: var(--sub); font-variant-numeric: tabular-nums; font-family: var(--mono); }
+
+    /* Health */
+    .health { font-size: 12px; }
+    .health.ok   { color: #16a34a; }
+    .health.fail { color: var(--red-hover); }
+    .health.na   { color: var(--hint); }
+
+    /* Actions */
+    .actions { display: flex; gap: 5px; align-items: center; }
+    .btn { font-size: 12px; padding: 5px 10px; border-radius: 6px; border: 0.5px solid var(--border); background: transparent; color: var(--text); cursor: pointer; transition: background .12s, color .12s, border-color .12s; white-space: nowrap; }
+    .btn:hover { background: var(--row-alt); }
+    .btn.stop:hover  { background: var(--red-hover-bg); color: var(--red-hover); border-color: var(--red-hover); }
+    .btn.start { font-weight: 500; }
+    .btn-link { font-size: 12px; color: var(--blue); background: none; border: none; cursor: pointer; padding: 5px 4px; text-decoration: underline; text-underline-offset: 2px; white-space: nowrap; }
+    .btn-link.active { color: var(--sub); }
+
+    /* Log panel */
+    .log-panel { display: none; border-top: 0.5px solid var(--border2); background: var(--row-alt); }
+    .log-panel.open { display: block; }
+    .log-panel-header { display: flex; align-items: center; justify-content: space-between; padding: 7px 18px; border-bottom: 0.5px solid var(--border2); }
+    .log-panel-title { display: flex; align-items: center; gap: 10px; font-size: 11px; color: var(--sub); font-weight: 500; }
+    .live-badge { display: flex; align-items: center; gap: 4px; font-size: 10px; color: #16a34a; font-weight: 500; }
+    .live-dot { width: 5px; height: 5px; border-radius: 50%; background: var(--green); animation: pulse 1.4s ease-in-out infinite; }
+    .log-panel-actions { display: flex; gap: 6px; }
+    .log-body { font-family: var(--mono); font-size: 11px; line-height: 1.65; padding: 10px 18px; color: var(--sub); height: 140px; overflow-y: auto; }
+    .log-line { display: flex; gap: 10px; }
+    .log-time { color: var(--hint); flex-shrink: 0; }
+    .log-msg { }
+    .log-msg.ok   { color: #16a34a; }
+    .log-msg.err  { color: var(--red-hover); }
+    .log-msg.warn { color: #d97706; }
+    .log-empty { color: var(--hint); font-style: italic; }
+
+    /* Footer */
+    .footer { margin-top: 0.75rem; display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: var(--hint); }
+    .add-link { color: var(--blue); cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
+
+    /* Modal */
+    .modal-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,.45); z-index: 100; align-items: center; justify-content: center; }
+    .modal-overlay.open { display: flex; }
+    .modal { background: var(--card); border: 0.5px solid var(--border); border-radius: 14px; padding: 24px 28px; width: 480px; max-width: calc(100vw - 2rem); }
+    .modal h2 { font-size: 15px; font-weight: 600; margin-bottom: 16px; }
+    .modal label { display: block; font-size: 12px; color: var(--sub); margin-bottom: 3px; margin-top: 12px; }
+    .modal label:first-of-type { margin-top: 0; }
+    .modal input { width: 100%; font-size: 13px; padding: 7px 10px; border-radius: 7px; border: 0.5px solid var(--border); background: var(--bg); color: var(--text); outline: none; }
+    .modal input:focus { border-color: var(--blue); }
+    .modal-hint { font-size: 11px; color: var(--hint); margin-top: 3px; }
+    .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
+    .btn-primary { font-size: 13px; padding: 6px 16px; border-radius: 7px; border: none; background: var(--blue); color: #fff; cursor: pointer; font-weight: 500; }
+    .btn-primary:hover { opacity: .88; }
+    /* Path row with browse button */
+    .path-row { display: flex; gap: 6px; }
+    .path-row input { flex: 1; min-width: 0; }
+    .browse-btn { flex-shrink: 0; }
+    /* File browser */
+    .fb-nav { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; }
+    .fb-nav-path { font-size: 11px; font-family: var(--mono); color: var(--hint); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; min-width: 0; }
+    .fb-list { height: 260px; overflow-y: auto; border: 0.5px solid var(--border); border-radius: 8px; margin-bottom: 16px; }
+    .fb-item { font-size: 13px; padding: 7px 12px; cursor: pointer; display: flex; align-items: center; gap: 8px; border-bottom: 0.5px solid var(--border2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .fb-item:last-child { border-bottom: none; }
+    .fb-item:hover { background: var(--row-alt); }
+    .fb-item.is-file { color: var(--sub); }
+    .fb-empty { font-size: 12px; color: var(--hint); padding: 20px; text-align: center; font-style: italic; }
+  </style>
+</head>
+<body>
+<div class="page">
+  <div class="header">
+    <h1>Bot Manager</h1>
+    <div class="header-right">
+      <div class="refresh-indicator"><span class="spin"></span> auto-refresh 5s</div>
+      <span id="last-update">—</span>
+    </div>
+  </div>
+
+  <!-- Stats -->
+  <div class="stats">
+    <div class="stat">
+      <div class="stat-label">Running</div>
+      <div class="stat-val" id="stat-running">{{ running_count }} / {{ total_count }}</div>
+      <div class="stat-sub">bots active</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Longest uptime</div>
+      <div class="stat-val" id="stat-uptime" style="font-size:16px; padding-top:4px;">{{ longest_uptime }}</div>
+      <div class="stat-sub" id="stat-uptime-bot">{{ longest_uptime_bot }}</div>
+    </div>
+    <div class="stat">
+      <div class="stat-label">Health checks</div>
+      <div class="stat-val" id="stat-health">{{ health_ok }} / {{ health_total }}</div>
+      <div class="stat-sub">passing</div>
+    </div>
+  </div>
+
+  <!-- Toolbar -->
+  <div class="toolbar">
+    <input type="text" id="search" placeholder="Search bots…" oninput="filterBots(this.value)">
+    <div class="toolbar-right" id="bot-count-label">{{ total_count }} bots</div>
+  </div>
+
+  <!-- Table -->
+  <div class="table-card" id="bot-table">
+    <div class="table-head">
+      <span>Bot</span><span>Status</span><span>Uptime</span><span>Health</span><span>Actions</span>
+    </div>
+
+    {% for name, info in bots.items() %}
+    <div class="bot-block" data-bot="{{ name }}">
+      <div class="bot-row">
+        <!-- Name -->
+        <div class="bot-name">
+          <span class="dot {{ 'running' if info.running else 'stopped' }}"></span>
+          {% if info.url and info.running %}
+          <a href="{{ info.url }}" target="_blank" title="{{ info.url }}" style="color:inherit;text-decoration:none;border-bottom:1px solid var(--border)">{{ info.display_name }}</a>
+          {% else %}
+          {{ info.display_name }}
+          {% endif %}
+        </div>
+
+        <!-- Status -->
+        <div>
+          <span class="badge {{ 'running' if info.running else 'stopped' }}">
+            {{ 'running' if info.running else 'stopped' }}
+          </span>
+        </div>
+
+        <!-- Uptime -->
+        <div class="uptime" id="uptime-{{ name }}">
+          {% if info.running and info.started_at %}
+            {{ info.uptime_str }}
+          {% else %}
+            —
+          {% endif %}
+        </div>
+
+        <!-- Health -->
+        <div class="health {% if info.health == 'ok' %}ok{% elif info.health == 'fail' %}fail{% else %}na{% endif %}">
+          {% if info.health == 'ok' %}✓ ok
+          {% elif info.health == 'fail' %}✗ fail
+          {% else %}—
+          {% endif %}
+        </div>
+
+        <!-- Actions -->
+        <div class="actions">
+          {% if info.running %}
+            <form method="post" action="/stop/{{ name }}" style="display:inline">
+              <button type="submit" class="btn stop">stop</button>
+            </form>
+            <form method="post" action="/force_kill/{{ name }}" style="display:inline">
+              <button type="submit" class="btn stop"
+                      onclick="return confirm('Force kill {{ name }}?')"
+                      title="pkill -9 — убить все зависшие копии">
+                force kill
+              </button>
+            </form>
+            <form method="post" action="/restart/{{ name }}" style="display:inline">
+              <button type="submit" class="btn">restart</button>
+            </form>
+          {% else %}
+            <form method="post" action="/start/{{ name }}" style="display:inline">
+              <button type="submit" class="btn start">start</button>
+            </form>
+            <button class="btn" disabled style="opacity:.4;cursor:default">restart</button>
+            <form method="post" action="/bots/delete/{{ name }}" style="display:inline"
+                  onsubmit="return confirm('Delete {{ name }}?')">
+              <button type="submit" class="btn stop">delete</button>
+            </form>
+          {% endif %}
+          <button class="btn-link" onclick="toggleLog('{{ name }}', this)">logs ↓</button>
+        </div>
+      </div>
+
+      <!-- Inline log panel -->
+      <div class="log-panel" id="log-{{ name }}">
+        <div class="log-panel-header">
+          <div class="log-panel-title">
+            <span>{{ name }}.log</span>
+            {% if info.running %}
+            <div class="live-badge"><span class="live-dot"></span>live tail</div>
+            {% endif %}
+          </div>
+          <div class="log-panel-actions">
+            <form method="post" action="/clear_log/{{ name }}" style="display:inline">
+              <button type="submit" class="btn" style="font-size:11px;padding:3px 8px">clear</button>
+            </form>
+            <a href="/logs/{{ name }}" class="btn" style="font-size:11px;padding:3px 8px;text-decoration:none">full log →</a>
+          </div>
+        </div>
+        <div class="log-body" id="log-body-{{ name }}">
+          <span class="log-empty">loading…</span>
+        </div>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+
+  <div class="footer">
+    <span id="last-update-footer">Updated: —</span>
+    <span class="add-link" onclick="openModal()">+ add bot</span>
+  </div>
+</div>
+
+<!-- Add bot modal -->
+<div class="modal-overlay" id="modal" onclick="if(event.target===this)closeModal()">
+  <div class="modal">
+
+    <!-- Form panel -->
+    <div id="modal-form-panel">
+      <h2>Add bot</h2>
+      <form method="post" action="/bots/add">
+        <label>Name</label>
+        <input type="text" name="name" id="input-name" placeholder="GitLab Panel" required autocomplete="off">
+        <div class="modal-hint" id="name-key-hint"></div>
+
+        <label>Working directory (cwd)</label>
+        <div class="path-row">
+          <input type="text" name="cwd" id="input-cwd" placeholder="/home/user/my_app" autocomplete="off">
+          <button type="button" class="btn browse-btn" onclick="fbOpen('cwd')">Browse…</button>
+        </div>
+
+        <label>Command (cmd)</label>
+        <div class="path-row">
+          <input type="text" name="cmd" id="input-cmd" placeholder="выбери папку — заполнится автоматически" required autocomplete="off">
+          <button type="button" class="btn browse-btn" id="cmd-edit-btn" onclick="fbOpen('cmd')" title="Указать вручную">Edit</button>
+        </div>
+        <div class="modal-hint" id="detect-hint"></div>
+
+        <label>Env file <span style="color:var(--hint)">(необязательно)</span></label>
+        <div class="path-row">
+          <input type="text" name="env_file" id="input-env_file" placeholder="авто-определяется если есть .env" autocomplete="off">
+          <button type="button" class="btn browse-btn" onclick="fbOpen('env_file')">Browse…</button>
+        </div>
+
+        <label>URL сервиса <span style="color:var(--hint)">(необязательно)</span></label>
+        <input type="text" name="url" id="input-url" placeholder="авто-определяется для uvicorn/gunicorn" autocomplete="off">
+
+        <label>Health URL <span style="color:var(--hint)">(необязательно)</span></label>
+        <input type="text" name="health_url" placeholder="http://localhost:5000/health" autocomplete="off">
+
+        <div class="modal-actions">
+          <button type="button" class="btn" onclick="closeModal()">Cancel</button>
+          <button type="submit" class="btn-primary">Add</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- File browser panel -->
+    <div id="modal-browser-panel" style="display:none">
+      <div class="fb-nav">
+        <button type="button" class="btn" id="fb-up-btn" onclick="fbUp()">↑ up</button>
+        <span class="fb-nav-path" id="fb-path-display"></span>
+      </div>
+      <div class="fb-list" id="fb-list"></div>
+      <div class="modal-actions">
+        <button type="button" class="btn" onclick="fbClose()">Cancel</button>
+        <button type="button" class="btn-primary" id="fb-select-dir-btn" onclick="fbSelectDir()">Select folder</button>
+      </div>
+    </div>
+
+  </div>
+</div>
+
+<script>
+// ── Log toggle ──────────────────────────────────────────────
+function toggleLog(name, btn) {
+  const panel = document.getElementById('log-' + name);
+  const open = panel.classList.toggle('open');
+  btn.textContent = open ? 'logs ↑' : 'logs ↓';
+  btn.classList.toggle('active', open);
+  if (open) fetchLog(name);
+}
+
+async function fetchLog(name) {
+  const body = document.getElementById('log-body-' + name);
+  if (!body) return;
+  try {
+    const r = await fetch('/api/logs/' + name + '?lines=60');
+    const data = await r.json();
+    if (!data.lines || data.lines.length === 0) {
+      body.innerHTML = '<span class="log-empty">no logs yet</span>';
+      return;
+    }
+    body.innerHTML = data.lines.map(line => {
+      const cls = line.match(/error|exception|traceback/i) ? 'err'
+                : line.match(/warn/i) ? 'warn'
+                : line.match(/✓|success|started|connected/i) ? 'ok' : '';
+      // split off leading timestamp if present
+      const m = line.match(/^(\d{2}:\d{2}:\d{2})\s+(.+)$/);
+      if (m) return `<div class="log-line"><span class="log-time">${esc(m[1])}</span><span class="log-msg ${cls}">${esc(m[2])}</span></div>`;
+      return `<div class="log-line"><span class="log-msg ${cls}">${esc(line)}</span></div>`;
+    }).join('');
+    body.scrollTop = body.scrollHeight;
+  } catch(e) {
+    body.innerHTML = '<span class="log-empty">could not load logs</span>';
+  }
+}
+
+function esc(s) {
+  return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;');
+}
+
+// ── Auto-refresh status ──────────────────────────────────────
+async function refreshStatus() {
+  try {
+    const r = await fetch('/api/status');
+    const data = await r.json();
+
+    let running = 0;
+    for (const [name, info] of Object.entries(data.bots)) {
+      running += info.running ? 1 : 0;
+      // update dot
+      const dot = document.querySelector(`[data-bot="${name}"] .dot`);
+      if (dot) { dot.className = 'dot ' + (info.running ? 'running' : 'stopped'); }
+      // update badge
+      const badge = document.querySelector(`[data-bot="${name}"] .badge`);
+      if (badge) { badge.className = 'badge ' + (info.running ? 'running' : 'stopped'); badge.textContent = info.running ? 'running' : 'stopped'; }
+      // update uptime
+      const ut = document.getElementById('uptime-' + name);
+      if (ut) ut.textContent = info.uptime_str || '—';
+      // update health
+      const hel = document.querySelector(`[data-bot="${name}"] .health`);
+      if (hel) {
+        hel.className = 'health ' + (info.health === 'ok' ? 'ok' : info.health === 'fail' ? 'fail' : 'na');
+        hel.textContent = info.health === 'ok' ? '✓ ok' : info.health === 'fail' ? '✗ fail' : '—';
+      }
+      // refresh open logs
+      const logPanel = document.getElementById('log-' + name);
+      if (logPanel && logPanel.classList.contains('open')) fetchLog(name);
+    }
+    // stats
+    document.getElementById('stat-running').textContent = running + ' / ' + Object.keys(data.bots).length;
+
+    const now = new Date().toLocaleTimeString();
+    document.getElementById('last-update').textContent = now;
+    document.getElementById('last-update-footer').textContent = 'Updated: ' + now;
+  } catch(e) { /* silent */ }
+}
+
+// ── Filter ───────────────────────────────────────────────────
+function filterBots(q) {
+  const blocks = document.querySelectorAll('.bot-block');
+  let visible = 0;
+  blocks.forEach(b => {
+    const match = b.dataset.bot.toLowerCase().includes(q.toLowerCase());
+    b.style.display = match ? '' : 'none';
+    if (match) visible++;
+  });
+  document.getElementById('bot-count-label').textContent = visible + ' bot' + (visible !== 1 ? 's' : '');
+}
+
+// ── Name → key preview ───────────────────────────────────────
+document.getElementById('input-name').addEventListener('input', function() {
+  const key = this.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
+  const hint = document.getElementById('name-key-hint');
+  hint.textContent = key ? 'id: ' + key : '';
+  hint.style.color = 'var(--hint)';
+});
+
+// ── Modal ────────────────────────────────────────────────────
+function openModal() {
+  document.getElementById('modal-form-panel').style.display = '';
+  document.getElementById('modal-browser-panel').style.display = 'none';
+  document.getElementById('modal').classList.add('open');
+}
+function closeModal() { document.getElementById('modal').classList.remove('open'); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
+
+// ── File browser ─────────────────────────────────────────────
+let fbTarget = null;
+let fbCurrentPath = '';
+let fbParentPath  = null;
+
+function fbOpen(target) {
+  fbTarget = target;
+  const cur = document.getElementById('input-' + target).value.trim();
+  let startPath = '';
+  if (cur) {
+    // for cmd: strip args and go to containing dir
+    startPath = target === 'cmd' ? cur.split(' ')[0].replace(/\/[^/]+$/, '') || '' : cur;
+  }
+  document.getElementById('fb-select-dir-btn').style.display = target === 'cwd' ? '' : 'none';
+  document.getElementById('modal-form-panel').style.display = 'none';
+  document.getElementById('modal-browser-panel').style.display = '';
+  fbNavigate(startPath);
+}
+
+function fbClose() {
+  document.getElementById('modal-browser-panel').style.display = 'none';
+  document.getElementById('modal-form-panel').style.display = '';
+}
+
+async function fbNavigate(path) {
+  const list = document.getElementById('fb-list');
+  list.innerHTML = '<div class="fb-empty">Loading…</div>';
+  try {
+    const r    = await fetch('/api/browse?path=' + encodeURIComponent(path));
+    const data = await r.json();
+    fbCurrentPath = data.path;
+    fbParentPath  = data.parent;
+    document.getElementById('fb-path-display').textContent = data.path;
+    document.getElementById('fb-up-btn').disabled = !data.parent;
+
+    let html = '';
+    if (data.parent) {
+      html += `<div class="fb-item" onclick='fbNavigate(${JSON.stringify(data.parent)})'>📁 ..</div>`;
+    }
+    for (const d of data.dirs) {
+      const full = data.path.replace(/\/$/, '') + '/' + d;
+      html += `<div class="fb-item" onclick='fbNavigate(${JSON.stringify(full)})'>📁 ${esc(d)}</div>`;
+    }
+    if (fbTarget !== 'cwd') {
+      for (const f of data.files) {
+        const full = data.path.replace(/\/$/, '') + '/' + f;
+        html += `<div class="fb-item is-file" onclick='fbSelectFile(${JSON.stringify(full)})'>📄 ${esc(f)}</div>`;
+      }
+    }
+    list.innerHTML = html || '<div class="fb-empty">Папка пуста</div>';
+  } catch(e) {
+    list.innerHTML = '<div class="fb-empty">Не удалось загрузить</div>';
+  }
+}
+
+async function detectCmd(cwd) {
+  const hint = document.getElementById('detect-hint');
+  const cmdInput = document.getElementById('input-cmd');
+  hint.textContent = 'detecting…';
+  hint.style.color = 'var(--hint)';
+  try {
+    const r = await fetch('/api/detect?cwd=' + encodeURIComponent(cwd));
+    const data = await r.json();
+    if (data.cmd) {
+      cmdInput.value = data.cmd;
+      document.getElementById('input-env_file').value = data.env_file || '';
+      document.getElementById('input-url').value = data.url || '';
+      hint.textContent = data.hint ? '⚠ ' + data.hint : '✓ auto-detected';
+      hint.style.color = data.hint ? 'var(--red-hover)' : '#16a34a';
+    } else {
+      hint.textContent = data.hint || 'не удалось определить — укажи вручную';
+      hint.style.color = 'var(--red-hover)';
+    }
+  } catch(e) {
+    hint.textContent = '';
+  }
+}
+
+function fbUp()              { if (fbParentPath) fbNavigate(fbParentPath); }
+function fbSelectDir() {
+  document.getElementById('input-cwd').value = fbCurrentPath;
+  fbClose();
+  detectCmd(fbCurrentPath);
+}
+function fbSelectFile(path)  { document.getElementById('input-' + fbTarget).value = path; fbClose(); }
+
+// ── Init ─────────────────────────────────────────────────────
+refreshStatus();
+setInterval(refreshStatus, 5000);
+</script>
+</body>
+</html>

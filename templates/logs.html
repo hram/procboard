@@ -1,0 +1,161 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{ name }} — logs</title>
+  <style>
+    *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+    :root {
+      --bg: #f9f9f8; --card: #ffffff; --border: rgba(0,0,0,.1); --border2: rgba(0,0,0,.06);
+      --text: #1a1a18; --sub: #6b6b67; --hint: #9e9e99; --row-alt: #fafaf9;
+      --green: #22c55e; --green-bg: #dcfce7; --green-text: #166534;
+      --red: #dc2626; --blue: #2563eb;
+      --mono: 'JetBrains Mono', 'Fira Mono', 'Cascadia Code', ui-monospace, monospace;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #1a1a18; --card: #242422; --border: rgba(255,255,255,.1); --border2: rgba(255,255,255,.06);
+        --text: #e8e8e3; --sub: #9e9e99; --hint: #6b6b67; --row-alt: #1f1f1d;
+        --green-bg: #14532d; --green-text: #86efac; --red: #f87171; --blue: #60a5fa; }
+    }
+    body { font-family: -apple-system, 'Segoe UI', sans-serif; background: var(--bg); color: var(--text); }
+    .page { max-width: 900px; margin: 0 auto; padding: 1.5rem; }
+    .top { display: flex; align-items: center; gap: 12px; margin-bottom: 1rem; flex-wrap: wrap; }
+    .back { font-size: 13px; color: var(--blue); text-decoration: none; }
+    .back:hover { text-decoration: underline; }
+    h1 { font-size: 17px; font-weight: 600; }
+    .badge { font-size: 11px; font-weight: 500; padding: 3px 8px; border-radius: 4px; }
+    .badge.running { background: var(--green-bg); color: var(--green-text); }
+    .badge.stopped { background: var(--row-alt); color: var(--hint); border: 0.5px solid var(--border2); }
+    .top-right { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+    .live-badge { display: flex; align-items: center; gap: 4px; font-size: 11px; color: #16a34a; font-weight: 500; }
+    .live-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--green); }
+    @keyframes pulse { 0%,100%{opacity:1} 50%{opacity:.3} }
+    .live-dot { animation: pulse 1.4s ease-in-out infinite; }
+
+    .toolbar { display: flex; gap: 8px; align-items: center; margin-bottom: 0.75rem; flex-wrap: wrap; }
+    .toolbar input { font-size: 13px; padding: 6px 11px; border-radius: 8px; border: 0.5px solid var(--border); background: var(--card); color: var(--text); width: 220px; outline: none; }
+    .toolbar input:focus { border-color: var(--blue); }
+    select { font-size: 12px; padding: 5px 8px; border-radius: 6px; border: 0.5px solid var(--border); background: var(--card); color: var(--text); cursor: pointer; outline: none; }
+    .btn { font-size: 12px; padding: 5px 11px; border-radius: 6px; border: 0.5px solid var(--border); background: transparent; color: var(--text); cursor: pointer; white-space: nowrap; }
+    .btn:hover { background: var(--row-alt); }
+    .btn.danger:hover { background: #fef2f2; color: var(--red); }
+    .info { margin-left: auto; font-size: 11px; color: var(--hint); }
+
+    .log-card { background: var(--card); border: 0.5px solid var(--border2); border-radius: 12px; overflow: hidden; }
+    .log-body { font-family: var(--mono); font-size: 12px; line-height: 1.7; padding: 12px 18px; max-height: 72vh; overflow-y: auto; }
+    .log-line { display: flex; gap: 12px; padding: 1px 0; }
+    .log-line:hover { background: var(--row-alt); margin: 0 -18px; padding: 1px 18px; }
+    .ln { color: var(--hint); width: 40px; text-align: right; flex-shrink: 0; user-select: none; }
+    .log-time { color: var(--hint); flex-shrink: 0; }
+    .log-msg { word-break: break-word; }
+    .log-msg.ok   { color: #16a34a; }
+    .log-msg.err  { color: var(--red); font-weight: 500; }
+    .log-msg.warn { color: #d97706; }
+    .hl { background: #fef08a; border-radius: 2px; color: #1a1a18; }
+    .empty { color: var(--hint); font-style: italic; padding: 24px; text-align: center; }
+  </style>
+</head>
+<body>
+<div class="page">
+  <div class="top">
+    <a href="/" class="back">← back</a>
+    <h1>{{ name }}</h1>
+    <span class="badge {{ 'running' if running else 'stopped' }}">{{ 'running' if running else 'stopped' }}</span>
+    <div class="top-right">
+      {% if running %}
+      <div class="live-badge"><span class="live-dot"></span> live</div>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="toolbar">
+    <input type="text" id="search" placeholder="Filter lines…" oninput="filterLines(this.value)">
+    <select id="level-filter" onchange="filterLines(document.getElementById('search').value)">
+      <option value="">all levels</option>
+      <option value="err">errors only</option>
+      <option value="warn">warnings+</option>
+    </select>
+    <select id="tail" onchange="loadLog()">
+      <option value="100">last 100</option>
+      <option value="300">last 300</option>
+      <option value="1000">last 1000</option>
+      <option value="0">all</option>
+    </select>
+    <form method="post" action="/clear_log/{{ name }}" style="display:inline">
+      <button type="submit" class="btn danger">clear log</button>
+    </form>
+    <span class="info" id="line-count">—</span>
+  </div>
+
+  <div class="log-card">
+    <div class="log-body" id="log-body">
+      <div class="empty">loading…</div>
+    </div>
+  </div>
+</div>
+
+<script>
+const BOT_NAME = {{ name | tojson }};
+let allLines = [];
+
+async function loadLog() {
+  const n = document.getElementById('tail').value;
+  const body = document.getElementById('log-body');
+  try {
+    const r = await fetch('/api/logs/' + BOT_NAME + '?lines=' + n);
+    const data = await r.json();
+    allLines = data.lines || [];
+    filterLines(document.getElementById('search').value);
+  } catch(e) {
+    body.innerHTML = '<div class="empty">could not load log</div>';
+  }
+}
+
+function filterLines(q) {
+  const level = document.getElementById('level-filter').value;
+  const body = document.getElementById('log-body');
+  const qq = q.toLowerCase();
+
+  let filtered = allLines.filter(line => {
+    const lo = line.toLowerCase();
+    if (qq && !lo.includes(qq)) return false;
+    if (level === 'err' && !lo.match(/error|exception|traceback/)) return false;
+    if (level === 'warn' && !lo.match(/error|exception|traceback|warn/)) return false;
+    return true;
+  });
+
+  document.getElementById('line-count').textContent = filtered.length + ' lines';
+
+  if (!filtered.length) {
+    body.innerHTML = '<div class="empty">no matching lines</div>';
+    return;
+  }
+
+  body.innerHTML = filtered.map((line, i) => {
+    const cls = line.match(/error|exception|traceback/i) ? 'err'
+              : line.match(/warn/i) ? 'warn'
+              : line.match(/✓|success|started|connected|ok/i) ? 'ok' : '';
+    let displayed = esc(line);
+    if (qq) {
+      const re = new RegExp(escRe(qq), 'gi');
+      displayed = displayed.replace(re, m => `<mark class="hl">${m}</mark>`);
+    }
+    const m = line.match(/^(\d{2}:\d{2}:\d{2})\s+(.+)$/);
+    if (m) {
+      return `<div class="log-line"><span class="ln">${i+1}</span><span class="log-time">${esc(m[1])}</span><span class="log-msg ${cls}">${displayed}</span></div>`;
+    }
+    return `<div class="log-line"><span class="ln">${i+1}</span><span class="log-msg ${cls}">${displayed}</span></div>`;
+  }).join('');
+
+  body.scrollTop = body.scrollHeight;
+}
+
+function esc(s) { return s.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;'); }
+function escRe(s) { return s.replace(/[.*+?^${}()|[\]\\]/g,'\\$&'); }
+
+loadLog();
+{% if running %}setInterval(loadLog, 5000);{% endif %}
+</script>
+</body>
+</html>
