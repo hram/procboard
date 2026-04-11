@@ -9,6 +9,7 @@ New in v2:
 import json
 import os
 import re
+import shlex
 import time
 import subprocess
 import requests
@@ -52,6 +53,167 @@ def load_env_file(path: str) -> dict[str, str]:
         pass
     return env
 
+def find_env_file(project_dir: Path) -> str:
+    return next(
+        (str(project_dir / filename) for filename in (".env", ".env.local") if (project_dir / filename).exists()),
+        ""
+    )
+
+def build_local_url(port: str | int | None, path: str = "") -> str:
+    if not port:
+        return ""
+    suffix = f"/{path.lstrip('/')}" if path else ""
+    return f"http://localhost:{port}{suffix}"
+
+def find_preferred_node_binary(project_dir: Path | None = None) -> str:
+    """Resolve a modern Node.js binary explicitly, even under stripped systemd PATH."""
+    nvm_dirs: list[Path] = []
+    direct_candidates: list[Path] = []
+
+    if project_dir:
+        direct_candidates.append(project_dir / "node_modules" / ".bin" / "node")
+        nvm_dirs.append(project_dir / ".nvm" / "versions" / "node")
+
+    home = Path.home()
+    nvm_dirs.append(home / ".nvm" / "versions" / "node")
+    direct_candidates.extend((
+        home / ".local" / "bin" / "node",
+        Path("/usr/local/bin/node"),
+        Path("/usr/bin/node"),
+        Path("/bin/node"),
+    ))
+
+    for nvm_dir in nvm_dirs:
+        if not nvm_dir.is_dir():
+            continue
+        nvm_nodes = sorted(nvm_dir.glob("*/bin/node"))
+        if nvm_nodes:
+            newest = nvm_nodes[-1]
+            if newest.is_file() and os.access(newest, os.X_OK):
+                return str(newest)
+
+    for candidate in direct_candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    for raw_path in os.environ.get("PATH", "").split(os.pathsep):
+        if not raw_path:
+            continue
+        candidate = Path(raw_path) / "node"
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    return "node"
+
+def normalize_command(cmd: str, cwd: str = "", env: dict[str, str] | None = None) -> str:
+    """
+    Replace bare `node` invocations with an explicit binary path so Node apps
+    keep working when procboard runs under a minimal PATH (for example systemd).
+    """
+    try:
+        parts = shlex.split(cmd)
+    except ValueError:
+        return cmd
+
+    if not parts:
+        return cmd
+
+    executable = parts[0]
+    if executable != "node":
+        return cmd
+
+    resolved_node = find_preferred_node_binary(Path(cwd) if cwd else None)
+    if resolved_node == "node":
+        return cmd
+
+    parts[0] = resolved_node
+    return shlex.join(parts)
+
+def detect_meta_agent(project_dir: Path) -> dict | None:
+    package_json = project_dir / "package.json"
+    server_file = project_dir / "src" / "server.js"
+    if not package_json.exists() or not server_file.exists():
+        return None
+
+    try:
+        package = json.loads(package_json.read_text())
+    except (OSError, json.JSONDecodeError):
+        return None
+
+    start_script = package.get("scripts", {}).get("start", "")
+    is_meta_agent = (
+        package.get("name") == "meta-agent"
+        or package.get("main") == "src/server.js"
+        or "node src/server.js" in start_script
+    )
+    if not is_meta_agent:
+        return None
+
+    env_file = find_env_file(project_dir)
+    env = load_env_file(env_file) if env_file else {}
+    port = env.get("PORT", "3000")
+
+    return {
+        "cmd": normalize_command("node src/server.js", str(project_dir)),
+        "env_file": env_file,
+        "url": build_local_url(port),
+        "project_type": "meta-agent",
+    }
+
+def detect_python_project(project_dir: Path) -> dict | None:
+    python, uvicorn_bin = None, None
+    for venv in ("venv", ".venv"):
+        py = project_dir / venv / "bin" / "python"
+        uv = project_dir / venv / "bin" / "uvicorn"
+        if py.exists():
+            python = str(py)
+            if uv.exists():
+                uvicorn_bin = str(uv)
+            break
+
+    entry = None
+    for candidate in ("app/main.py", "main.py", "app.py", "run.py", "src/app.py"):
+        if (project_dir / candidate).exists():
+            entry = candidate
+            break
+
+    if not python:
+        return None
+    if not entry:
+        return {"cmd": python, "hint": "entry point not found — укажи файл вручную"}
+
+    if uvicorn_bin and entry in ("app/main.py", "main.py"):
+        module = entry.replace("/", ".").removesuffix(".py")
+        cmd = f"{uvicorn_bin} {module}:app --host 0.0.0.0"
+    else:
+        cmd = f"{python} -u {entry}"
+
+    env_file = find_env_file(project_dir)
+
+    url = ""
+    if any(x in cmd for x in ("uvicorn", "gunicorn")):
+        m = re.search(r'--port[=\s]+(\d+)', cmd)
+        port = m.group(1) if m else "8000"
+        url = build_local_url(port)
+
+    return {
+        "cmd": cmd,
+        "env_file": env_file,
+        "url": url,
+        "project_type": "python",
+    }
+
+def detect_project_launch(project_dir: Path) -> dict:
+    detectors = (
+        detect_meta_agent,
+        detect_python_project,
+    )
+    for detector in detectors:
+        detected = detector(project_dir)
+        if detected:
+            return detected
+    return {"cmd": "", "hint": "тип проекта не распознан — укажи команду вручную"}
+
 # ── State ─────────────────────────────────────────────────────────────────────
 # processes[name] = subprocess.Popen
 processes: dict[str, subprocess.Popen] = {}
@@ -93,6 +255,8 @@ def log_path(name: str) -> Path:
 
 def start_bot(name: str, config: dict) -> None:
     """Start a bot process and record start time."""
+    if is_running(name):
+        return
     lp = log_path(name)
     with open(lp, "a") as lf:
         ts = datetime.now().strftime("%H:%M:%S")
@@ -101,8 +265,14 @@ def start_bot(name: str, config: dict) -> None:
     if config.get("env_file"):
         env.update(load_env_file(config["env_file"]))
 
+    cmd = normalize_command(config["cmd"], config.get("cwd", "."), env)
+    if cmd != config["cmd"]:
+        with open(lp, "a") as lf:
+            ts = datetime.now().strftime("%H:%M:%S")
+            lf.write(f"{ts}  [manager] resolved runtime: {cmd}\n")
+
     proc = subprocess.Popen(
-        config["cmd"],
+        cmd,
         shell=True,
         cwd=config.get("cwd", "."),
         env=env,
@@ -111,6 +281,13 @@ def start_bot(name: str, config: dict) -> None:
     )
     processes[name] = proc
     started_at[name] = time.time()
+
+def start_autostart_bots() -> None:
+    """Start all bots with autostart enabled."""
+    config = load_config()
+    for name, cfg in config.items():
+        if cfg.get("autostart"):
+            start_bot(name, cfg)
 
 def stop_bot(name: str, config: dict) -> None:
     """Stop a bot process."""
@@ -125,6 +302,16 @@ def stop_bot(name: str, config: dict) -> None:
     with open(lp, "a") as lf:
         ts = datetime.now().strftime("%H:%M:%S")
         lf.write(f"{ts}  [manager] stopped {name}\n")
+
+    processes.pop(name, None)
+    started_at.pop(name, None)
+
+def stop_all_bots() -> None:
+    """Stop all managed bots gracefully on manager shutdown."""
+    config = load_config()
+    for name, cfg in config.items():
+        if is_running(name):
+            stop_bot(name, cfg)
 
 def build_bot_info(name: str, cfg: dict) -> dict:
     running = is_running(name)
@@ -232,6 +419,7 @@ async def add_bot(
     env_file:   str = Form(""),
     url:        str = Form(""),
     health_url: str = Form(""),
+    autostart:  bool = Form(False),
 ):
     display_name = name.strip()
     key = re.sub(r'[^a-z0-9]+', '_', display_name.lower()).strip('_')
@@ -245,6 +433,7 @@ async def add_bot(
             "env_file":   env_file.strip() or None,
             "url":        url.strip() or None,
             "health_url": health_url.strip() or None,
+            "autostart":  autostart,
         }
         save_config(config)
     return RedirectResponse("/", status_code=303)
@@ -310,49 +499,7 @@ async def api_detect(cwd: str = ""):
     p = Path(cwd)
     if not p.is_dir():
         return JSONResponse({"cmd": "", "hint": "directory not found"})
-
-    # find venv
-    python, uvicorn_bin = None, None
-    for venv in ("venv", ".venv"):
-        py = p / venv / "bin" / "python"
-        uv = p / venv / "bin" / "uvicorn"
-        if py.exists():
-            python = str(py)
-            if uv.exists():
-                uvicorn_bin = str(uv)
-            break
-
-    # find entry point
-    entry = None
-    for candidate in ("app/main.py", "main.py", "app.py", "run.py", "src/app.py"):
-        if (p / candidate).exists():
-            entry = candidate
-            break
-
-    if not python:
-        return JSONResponse({"cmd": "", "hint": "venv not found"})
-    if not entry:
-        return JSONResponse({"cmd": python, "hint": "entry point not found — укажи файл вручную"})
-
-    # prefer uvicorn for FastAPI apps (app/main.py or main.py with app object)
-    if uvicorn_bin and entry in ("app/main.py", "main.py"):
-        module = entry.replace("/", ".").removesuffix(".py")
-        cmd = f"{uvicorn_bin} {module}:app --host 0.0.0.0"
-    else:
-        cmd = f"{python} -u {entry}"
-
-    env_file = next(
-        (str(p / f) for f in (".env", ".env.local") if (p / f).exists()),
-        ""
-    )
-
-    url = ""
-    if any(x in cmd for x in ("uvicorn", "gunicorn")):
-        m = re.search(r'--port[=\s]+(\d+)', cmd)
-        port = m.group(1) if m else "8000"
-        url = f"http://localhost:{port}"
-
-    return JSONResponse({"cmd": cmd, "env_file": env_file, "url": url})
+    return JSONResponse(detect_project_launch(p))
 
 @router.get("/api/browse")
 async def api_browse(path: str = ""):

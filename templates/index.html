@@ -133,6 +133,9 @@
     .modal label:first-of-type { margin-top: 0; }
     .modal input { width: 100%; font-size: 13px; padding: 7px 10px; border-radius: 7px; border: 0.5px solid var(--border); background: var(--bg); color: var(--text); outline: none; }
     .modal input:focus { border-color: var(--blue); }
+    .checkbox-row { display: flex; align-items: center; gap: 8px; margin-top: 14px; }
+    .checkbox-row input { width: auto; }
+    .checkbox-row label { margin: 0; cursor: pointer; }
     .modal-hint { font-size: 11px; color: var(--hint); margin-top: 3px; }
     .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
     .btn-primary { font-size: 13px; padding: 6px 16px; border-radius: 7px; border: none; background: var(--blue); color: #fff; cursor: pointer; font-weight: 500; }
@@ -326,6 +329,11 @@
 
         <label>Health URL <span style="color:var(--hint)">(необязательно)</span></label>
         <input type="text" name="health_url" placeholder="http://localhost:5000/health" autocomplete="off">
+
+        <div class="checkbox-row">
+          <input type="checkbox" name="autostart" id="input-autostart">
+          <label for="input-autostart">Автозапускать вместе с procboard</label>
+        </div>
 
         <div class="modal-actions">
           <button type="button" class="btn" onclick="closeModal()">Cancel</button>
