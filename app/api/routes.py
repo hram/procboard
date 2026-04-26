@@ -10,6 +10,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import time
 import subprocess
 import requests
@@ -64,6 +65,30 @@ def build_local_url(port: str | int | None, path: str = "") -> str:
         return ""
     suffix = f"/{path.lstrip('/')}" if path else ""
     return f"http://localhost:{port}{suffix}"
+
+def find_executable(name: str, project_dir: Path | None = None) -> str:
+    """Resolve tools that may live outside procboard's stripped service PATH."""
+    direct_candidates: list[Path] = []
+
+    if project_dir:
+        for venv in ("venv", ".venv"):
+            direct_candidates.append(project_dir / venv / "bin" / name)
+
+    home = Path.home()
+    direct_candidates.extend((
+        home / ".local" / "bin" / name,
+        Path("/home/linuxbrew/.linuxbrew/bin") / name,
+        Path("/usr/local/bin") / name,
+        Path("/usr/bin") / name,
+        Path("/bin") / name,
+    ))
+
+    for candidate in direct_candidates:
+        if candidate.is_file() and os.access(candidate, os.X_OK):
+            return str(candidate)
+
+    found = shutil.which(name)
+    return found or name
 
 def find_preferred_node_binary(project_dir: Path | None = None) -> str:
     """Resolve a modern Node.js binary explicitly, even under stripped systemd PATH."""
@@ -161,6 +186,7 @@ def detect_meta_agent(project_dir: Path) -> dict | None:
     }
 
 def detect_python_project(project_dir: Path) -> dict | None:
+    has_python_project_file = any((project_dir / filename).exists() for filename in ("pyproject.toml", "requirements.txt"))
     python, uvicorn_bin = None, None
     for venv in ("venv", ".venv"):
         py = project_dir / venv / "bin" / "python"
@@ -171,22 +197,44 @@ def detect_python_project(project_dir: Path) -> dict | None:
                 uvicorn_bin = str(uv)
             break
 
+    if not python and has_python_project_file:
+        python = find_executable("python3", project_dir)
+    if not uvicorn_bin:
+        uvicorn_bin = find_executable("uvicorn", project_dir)
+
     entry = None
-    for candidate in ("app/main.py", "main.py", "app.py", "run.py", "src/app.py"):
+    for candidate in ("app/main.py", "portal/main.py", "main.py", "app.py", "run.py", "src/app.py"):
         if (project_dir / candidate).exists():
             entry = candidate
             break
+
+    if not entry:
+        for candidate in sorted(project_dir.glob("*/main.py")):
+            try:
+                text = candidate.read_text()
+            except OSError:
+                continue
+            if "FastAPI(" in text:
+                entry = str(candidate.relative_to(project_dir))
+                break
 
     if not python:
         return None
     if not entry:
         return {"cmd": python, "hint": "entry point not found — укажи файл вручную"}
 
-    if uvicorn_bin and entry in ("app/main.py", "main.py"):
+    is_fastapi_entry = False
+    try:
+        is_fastapi_entry = "FastAPI(" in (project_dir / entry).read_text()
+    except OSError:
+        pass
+
+    if uvicorn_bin and is_fastapi_entry:
         module = entry.replace("/", ".").removesuffix(".py")
-        cmd = f"{uvicorn_bin} {module}:app --host 0.0.0.0"
+        port = find_declared_uvicorn_port(project_dir, module) or "8000"
+        cmd = f"{shlex.quote(uvicorn_bin)} {module}:app --host 0.0.0.0 --port {port}"
     else:
-        cmd = f"{python} -u {entry}"
+        cmd = f"{shlex.quote(python)} -u {entry}"
 
     env_file = find_env_file(project_dir)
 
@@ -202,6 +250,21 @@ def detect_python_project(project_dir: Path) -> dict | None:
         "url": url,
         "project_type": "python",
     }
+
+def find_declared_uvicorn_port(project_dir: Path, module: str) -> str:
+    """Use a documented uvicorn port when README includes the project's run command."""
+    for readme_name in ("README.md", "README.rst", "README.txt"):
+        readme = project_dir / readme_name
+        if not readme.exists():
+            continue
+        try:
+            text = readme.read_text()
+        except OSError:
+            continue
+        match = re.search(rf"uvicorn\s+{re.escape(module)}:app\b[^\n`]*--port(?:=|\s+)(\d+)", text)
+        if match:
+            return match.group(1)
+    return ""
 
 def detect_project_launch(project_dir: Path) -> dict:
     detectors = (
