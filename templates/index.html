@@ -235,6 +235,7 @@
 
         <!-- Actions -->
         <div class="actions">
+          <button class="btn" type="button" onclick="openEditModal('{{ name }}')">edit</button>
           {% if info.running %}
             <form method="post" action="/stop/{{ name }}" style="display:inline">
               <button type="submit" class="btn stop">stop</button>
@@ -289,18 +290,18 @@
 
   <div class="footer">
     <span id="last-update-footer">Updated: —</span>
-    <span class="add-link" onclick="openModal()">+ add bot</span>
+    <span class="add-link" onclick="openAddModal()">+ add bot</span>
   </div>
 </div>
 
-<!-- Add bot modal -->
+<!-- Bot config modal -->
 <div class="modal-overlay" id="modal" onclick="if(event.target===this)closeModal()">
   <div class="modal">
 
     <!-- Form panel -->
     <div id="modal-form-panel">
-      <h2>Add bot</h2>
-      <form method="post" action="/bots/add">
+      <h2 id="modal-title">Add bot</h2>
+      <form method="post" action="/bots/add" id="bot-form">
         <label>Name</label>
         <input type="text" name="name" id="input-name" placeholder="GitLab Panel" required autocomplete="off">
         <div class="modal-hint" id="name-key-hint"></div>
@@ -328,7 +329,7 @@
         <input type="text" name="url" id="input-url" placeholder="авто-определяется для uvicorn/gunicorn" autocomplete="off">
 
         <label>Health URL <span style="color:var(--hint)">(необязательно)</span></label>
-        <input type="text" name="health_url" placeholder="http://localhost:5000/health" autocomplete="off">
+        <input type="text" name="health_url" id="input-health_url" placeholder="http://localhost:5000/health" autocomplete="off">
 
         <div class="checkbox-row">
           <input type="checkbox" name="autostart" id="input-autostart">
@@ -337,7 +338,7 @@
 
         <div class="modal-actions">
           <button type="button" class="btn" onclick="closeModal()">Cancel</button>
-          <button type="submit" class="btn-primary">Add</button>
+          <button type="submit" class="btn-primary" id="modal-submit">Add</button>
         </div>
       </form>
     </div>
@@ -359,6 +360,8 @@
 </div>
 
 <script>
+const botConfigs = {{ bot_configs | default({}, true) | tojson }};
+
 // ── Log toggle ──────────────────────────────────────────────
 function toggleLog(name, btn) {
   const panel = document.getElementById('log-' + name);
@@ -448,6 +451,7 @@ function filterBots(q) {
 
 // ── Name → key preview ───────────────────────────────────────
 document.getElementById('input-name').addEventListener('input', function() {
+  if (document.getElementById('bot-form').dataset.mode === 'edit') return;
   const key = this.value.trim().toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '');
   const hint = document.getElementById('name-key-hint');
   hint.textContent = key ? 'id: ' + key : '';
@@ -455,11 +459,63 @@ document.getElementById('input-name').addEventListener('input', function() {
 });
 
 // ── Modal ────────────────────────────────────────────────────
+function setField(name, value) {
+  const el = document.getElementById('input-' + name);
+  if (el) el.value = value || '';
+}
+
+function resetBotForm() {
+  const form = document.getElementById('bot-form');
+  form.reset();
+  form.dataset.mode = 'add';
+  form.action = '/bots/add';
+  document.getElementById('input-name').name = 'name';
+  document.getElementById('input-name').readOnly = false;
+  document.getElementById('modal-title').textContent = 'Add bot';
+  document.getElementById('modal-submit').textContent = 'Add';
+  document.getElementById('name-key-hint').textContent = '';
+  document.getElementById('detect-hint').textContent = '';
+}
+
 function openModal() {
   document.getElementById('modal-form-panel').style.display = '';
   document.getElementById('modal-browser-panel').style.display = 'none';
   document.getElementById('modal').classList.add('open');
 }
+
+function openAddModal() {
+  resetBotForm();
+  openModal();
+}
+
+function openEditModal(name) {
+  const cfg = botConfigs[name];
+  if (!cfg) return;
+  resetBotForm();
+
+  const form = document.getElementById('bot-form');
+  form.dataset.mode = 'edit';
+  form.action = '/bots/update/' + encodeURIComponent(name);
+  document.getElementById('modal-title').textContent = 'Edit bot';
+  document.getElementById('modal-submit').textContent = 'Save';
+
+  const nameInput = document.getElementById('input-name');
+  nameInput.name = 'display_name';
+  nameInput.value = cfg.name || name;
+  document.getElementById('name-key-hint').textContent = 'id: ' + name + ' (не меняется)';
+  document.getElementById('name-key-hint').style.color = 'var(--hint)';
+
+  setField('cwd', cfg.cwd);
+  setField('cmd', cfg.cmd);
+  setField('env_file', cfg.env_file);
+  setField('url', cfg.url);
+  setField('health_url', cfg.health_url);
+  document.getElementById('input-autostart').checked = Boolean(cfg.autostart);
+  document.getElementById('detect-hint').textContent = 'Изменения применятся к следующему запуску/restart.';
+  document.getElementById('detect-hint').style.color = 'var(--hint)';
+  openModal();
+}
+
 function closeModal() { document.getElementById('modal').classList.remove('open'); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeModal(); });
 

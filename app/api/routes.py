@@ -419,6 +419,7 @@ async def dashboard(request: Request):
     return templates.TemplateResponse("index.html", {
         "request":          request,
         "bots":             bots,
+        "bot_configs":       config,
         "running_count":    running_count,
         "total_count":      total_count,
         "longest_uptime":   longest_val or "—",
@@ -491,6 +492,31 @@ async def add_bot(
     if key not in config:
         config[key] = {
             "name":       display_name,
+            "cwd":        cwd.strip(),
+            "cmd":        cmd.strip(),
+            "env_file":   env_file.strip() or None,
+            "url":        url.strip() or None,
+            "health_url": health_url.strip() or None,
+            "autostart":  autostart,
+        }
+        save_config(config)
+    return RedirectResponse("/", status_code=303)
+
+@router.post("/bots/update/{name}")
+async def update_bot(
+    name:       str,
+    display_name: str = Form(...),
+    cwd:        str = Form(...),
+    cmd:        str = Form(...),
+    env_file:   str = Form(""),
+    url:        str = Form(""),
+    health_url: str = Form(""),
+    autostart:  bool = Form(False),
+):
+    config = load_config()
+    if name in config:
+        config[name] = {
+            "name":       display_name.strip() or name,
             "cwd":        cwd.strip(),
             "cmd":        cmd.strip(),
             "env_file":   env_file.strip() or None,
